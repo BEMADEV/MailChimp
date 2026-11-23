@@ -25,6 +25,14 @@ namespace com.bemaservices.MailChimp.Utility
         private string _apiKey;
         private DefinedValueCache _mailChimpAccount;
 
+        private void AddDebugMessage( MailChimpSyncSettings syncSettings, List<string> statusMessages, string message )
+        {
+            if ( syncSettings != null && syncSettings.EnableDebugging && statusMessages != null )
+            {
+                statusMessages.Add( string.Format( "[Debug] {0}", message ) );
+            }
+        }
+
         private Guid MailchimpTagDefinedTypeGuid
         {
             get { return SystemGuid.SystemDefinedTypes.MAIL_CHIMP_TAGS.AsGuid(); }
@@ -362,6 +370,14 @@ namespace com.bemaservices.MailChimp.Utility
                 dateLimit = RockDateTime.Now.AddDays( mailchimpSyncSettings.DaysToSyncUpdates.Value * -1 );
             }
 
+            AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                string.Format( "Starting sync for audience '{0}' ({1}). Date limit: {2}. MailChimpToRock: [{3}]. RockToMailChimp: [{4}]",
+                    mailChimpList.Value,
+                    mailChimpListId,
+                    dateLimit.HasValue ? dateLimit.Value.ToString( "o" ) : "none",
+                    mailchimpSyncSettings.MailChimpToRockSettings.AsDelimited( "," ),
+                    mailchimpSyncSettings.RockToMailChimpSettings.AsDelimited( "," ) ) );
+
             try
             {
                 // First, Fetch the Records
@@ -382,6 +398,8 @@ namespace com.bemaservices.MailChimp.Utility
                         memberRequest.Offset = offset;
 
                         var result = _mailChimpManager.Members.GetAllAsync( mailChimpListId, memberRequest ).Result;
+                        AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                            string.Format( "Fetched {0} Mailchimp members at offset {1}.", result.Count(), offset ) );
 
                         if ( result.Count() > 0 )
                         {
@@ -421,6 +439,9 @@ namespace com.bemaservices.MailChimp.Utility
                     .Distinct()
                     .ToList();
 
+                AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                    string.Format( "Found {0} Rock communication groups linked to this audience.", groupIds.Count ) );
+
                 foreach ( var groupId in groupIds )
                 {
                     var group = groupService.Get( groupId );
@@ -428,6 +449,9 @@ namespace com.bemaservices.MailChimp.Utility
                     communicationListSyncInfo.Name = group.Name;
                     communicationListSyncInfo.GroupRoleId = group.GroupType.DefaultGroupRoleId ?? group.GroupType.Roles.First().Id;
                     audienceSyncInfo.CommunicationLists.Add( group.Id, communicationListSyncInfo );
+
+                    AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                        string.Format( "Group #{0} '{1}' included with role #{2}.", group.Id, group.Name, communicationListSyncInfo.GroupRoleId ) );
                 }
 
                 //Match all the mailChimpMembers to people in Rock.
@@ -435,8 +459,11 @@ namespace com.bemaservices.MailChimp.Utility
                 {
                     try
                     {
+                        AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                            string.Format( "Processing Mailchimp member #{0} '{1}' with status '{2}'.", member.Id, member.EmailAddress, member.Status ) );
+
                         bool isNewRecord = false;
-                        var rockPerson = GetRockPerson( member, mailchimpSyncSettings, out isNewRecord );
+                        var rockPerson = GetRockPerson( member, mailchimpSyncSettings, out isNewRecord, membersStatusMessages );
                         if ( rockPerson != null )
                         {
                             if ( isNewRecord )
@@ -450,11 +477,16 @@ namespace com.bemaservices.MailChimp.Utility
 
                             mailChimpMemberLookUp.AddOrReplace( rockPerson.Id, member );
 
-                            SyncPerson( rockPerson.Id, member, mailChimpListId, audienceSyncInfo, mailchimpSyncSettings, mailChimpTags );
+                            AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                                string.Format( "Matched Mailchimp member #{0} to Rock person #{1} ({2}). IsNewRockRecord={3}", member.Id, rockPerson.Id, rockPerson.FullName, isNewRecord ) );
+
+                            SyncPerson( rockPerson.Id, member, mailChimpListId, audienceSyncInfo, mailchimpSyncSettings, mailChimpTags, membersStatusMessages );
                         }
                         else
                         {
                             audienceSyncInfo.MailchimpMembersNotImported++;
+                            AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                                string.Format( "Mailchimp member #{0} '{1}' was not matched/imported into Rock.", member.Id, member.EmailAddress ) );
                         }
                     }
                     catch ( Exception ex )
@@ -481,6 +513,9 @@ namespace com.bemaservices.MailChimp.Utility
                                 )
                             .ToList();
 
+                        AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                            string.Format( "Group #{0} has {1} active, non-archived members after filters.", groupId, memberList.Count ) );
+
                         foreach ( var groupMember in memberList )
                         {
                             try
@@ -489,8 +524,21 @@ namespace com.bemaservices.MailChimp.Utility
                                 {
                                     if ( mailchimpSyncSettings.RockToMailChimpSettings.Contains( SyncPrivileges.AddRecordToList ) )
                                     {
-                                        AddPersonToMailChimp( groupMember, mailChimpListId, audienceSyncInfo, mailchimpSyncSettings );
+                                        AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                                            string.Format( "Rock person #{0} '{1}' not in Mailchimp lookup. Attempting export.", groupMember.PersonId, groupMember.Person.FullName ) );
+
+                                        AddPersonToMailChimp( groupMember, mailChimpListId, audienceSyncInfo, mailchimpSyncSettings, membersStatusMessages );
                                     }
+                                    else
+                                    {
+                                        AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                                            string.Format( "Rock person #{0} skipped because RockToMailChimp setting AddRecordToList is disabled.", groupMember.PersonId ) );
+                                    }
+                                }
+                                else
+                                {
+                                    AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                                        string.Format( "Rock person #{0} already present in Mailchimp lookup from import pass.", groupMember.PersonId ) );
                                 }
                             }
                             catch ( Exception ex )
@@ -551,17 +599,22 @@ namespace com.bemaservices.MailChimp.Utility
 
         }
 
-        private bool AddPersonToMailChimp( GroupMember groupMember, string mailChimpListId, AudienceSyncInfo audienceSyncInfo, MailChimpSyncSettings mailchimpSyncSettings )
+        private bool AddPersonToMailChimp( GroupMember groupMember, string mailChimpListId, AudienceSyncInfo audienceSyncInfo, MailChimpSyncSettings mailchimpSyncSettings, List<string> membersStatusMessages )
         {
             bool foundMember = false;
             bool addedPerson = false;
             MCModels.Member member = null;
+
+            AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                string.Format( "Begin export evaluation for Rock person #{0} '{1}' Email='{2}'.", groupMember.PersonId, groupMember.Person.FullName, groupMember.Person.Email ) );
 
             if ( groupMember.Person.Email.IsNotNullOrWhiteSpace() )
             {
                 try
                 {
                     foundMember = _mailChimpManager.Members.ExistsAsync( mailChimpListId, groupMember.Person.Email, null, false ).Result;
+                    AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                        string.Format( "Primary email lookup for person #{0} returned Found={1}.", groupMember.PersonId, foundMember ) );
 
                     if ( !foundMember && mailchimpSyncSettings.RockToMailChimpSettings.Contains( SyncPrivileges.AddNewRecord ) )
                     {
@@ -582,6 +635,10 @@ namespace com.bemaservices.MailChimp.Utility
                                         Status = GetMailChimpMemberStatus( groupMember ),
                                         Id = _mailChimpManager.Members.Hash( email )
                                     };
+
+                                    AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                                        string.Format( "Found person #{0} in Mailchimp using alternate email '{1}'. Will update to '{2}'.", groupMember.PersonId, email, groupMember.Person.Email ) );
+
                                     break;
                                 }
                             }
@@ -591,6 +648,17 @@ namespace com.bemaservices.MailChimp.Utility
                                 ExceptionLogService.LogException( new Exception( message, ex ) );
                             }
                         }
+
+                        if ( !foundMember )
+                        {
+                            AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                                string.Format( "No existing Mailchimp record found for person #{0}. A new record will be attempted.", groupMember.PersonId ) );
+                        }
+                    }
+                    else if ( !mailchimpSyncSettings.RockToMailChimpSettings.Contains( SyncPrivileges.AddNewRecord ) )
+                    {
+                        AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                            string.Format( "Person #{0} is not in Mailchimp and AddNewRecord is disabled.", groupMember.PersonId ) );
                     }
                 }
                 catch ( Exception ex )
@@ -600,8 +668,13 @@ namespace com.bemaservices.MailChimp.Utility
                 }
 
             }
+            else
+            {
+                AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                    string.Format( "Person #{0} skipped because email is blank.", groupMember.PersonId ) );
+            }
 
-            SyncPerson( groupMember.Person.Id, member, mailChimpListId, audienceSyncInfo, mailchimpSyncSettings );
+            SyncPerson( groupMember.Person.Id, member, mailChimpListId, audienceSyncInfo, mailchimpSyncSettings, null, membersStatusMessages );
 
             return addedPerson;
         }
@@ -631,7 +704,7 @@ namespace com.bemaservices.MailChimp.Utility
 
         }
 
-        private Person GetRockPerson( MCModels.Member member, MailChimpSyncSettings mailchimpSyncSettings, out bool isNewRecord )
+        private Person GetRockPerson( MCModels.Member member, MailChimpSyncSettings mailchimpSyncSettings, out bool isNewRecord, List<string> membersStatusMessages )
         {
             isNewRecord = false;
             Person person = null;
@@ -648,17 +721,32 @@ namespace com.bemaservices.MailChimp.Utility
 
             // Check if there's a person in the DB who has already been created with a foreign key.  This will only match people added via the mail chimp plugin.
             person = personService.Queryable().AsNoTracking().Where( p => p.ForeignKey == mailchimpForeignKey ).FirstOrDefault();
+            if ( person != null )
+            {
+                AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                    string.Format( "Mailchimp member #{0} matched by foreign key to Rock person #{1}.", member.Id, person.Id ) );
+            }
 
             if ( person == null )
             {
                 var personQuery = new PersonService.PersonMatchQuery( firstName, lastName, email, null, null, null, null, null );
                 // Use find persons vs find person because if there are multile matches, we'll just use the first match vs creating a new person.
                 person = personService.FindPersons( personQuery, false ).OrderBy( p => p.Id ).FirstOrDefault();
+                if ( person != null )
+                {
+                    AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                        string.Format( "Mailchimp member #{0} matched via PersonMatchQuery to Rock person #{1}.", member.Id, person.Id ) );
+                }
             }
 
             if ( person == null )
             {
                 person = personService.Queryable().AsNoTracking().Where( p => p.Email == email ).OrderBy( p => p.Id ).FirstOrDefault();
+                if ( person != null )
+                {
+                    AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                        string.Format( "Mailchimp member #{0} matched by exact email to Rock person #{1}.", member.Id, person.Id ) );
+                }
             }
 
 
@@ -678,6 +766,8 @@ namespace com.bemaservices.MailChimp.Utility
                 if ( !EmailAddressFieldValidator.IsValid( person.Email ) )
                 {
                     ExceptionLogService.LogException( new Exception( "Could not Add Mailchimp Member because their email address isn't valid(" + person.Email + ")" ) );
+                    AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                        string.Format( "Mailchimp member #{0} could not be imported because email '{1}' is invalid.", member.Id, person.Email ) );
                     return null;
                 }
 
@@ -688,6 +778,15 @@ namespace com.bemaservices.MailChimp.Utility
                 }
                 isNewRecord = true;
 
+                AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                    string.Format( "Created new Rock person #{0} from Mailchimp member #{1}.", person != null ? person.Id : 0, member.Id ) );
+
+            }
+
+            if ( person == null )
+            {
+                AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                    string.Format( "Mailchimp member #{0} was not matched and AddNewRecord was disabled.", member.Id ) );
             }
 
             rockContext.SaveChanges();
@@ -701,7 +800,8 @@ namespace com.bemaservices.MailChimp.Utility
             , string mailChimpListId
             , AudienceSyncInfo audienceSyncInfo
             , MailChimpSyncSettings mailchimpSyncSettings
-            , Dictionary<int, DefinedValue> mailChimpTags = null )
+            , Dictionary<int, DefinedValue> mailChimpTags = null
+            , List<string> membersStatusMessages = null )
         {
             var rockContext = new RockContext();
             var personService = new PersonService( rockContext );
@@ -726,12 +826,16 @@ namespace com.bemaservices.MailChimp.Utility
                 if ( existingGroupMembers.Any() )
                 {
                     communicationListSyncInfo.Value.GroupMembersMatched++;
+                    AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                        string.Format( "Person #{0} already in Rock group '{1}'.", personId, communicationListSyncInfo.Value.Name ) );
                 }
                 else
                 {
                     if ( !mailchimpSyncSettings.MailChimpToRockSettings.Contains( SyncPrivileges.AddRecordToList ) )
                     {
                         communicationListSyncInfo.Value.GroupMembersNotAdded++;
+                        AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                            string.Format( "Person #{0} not added to Rock group '{1}' because MailChimpToRock AddRecordToList is disabled.", personId, communicationListSyncInfo.Value.Name ) );
                     }
                     else
                     {
@@ -757,6 +861,9 @@ namespace com.bemaservices.MailChimp.Utility
                             groupMembers.Add( groupMember );
                             rockContext.SaveChanges();
                             communicationListSyncInfo.Value.GroupMembersAdded++;
+
+                            AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                                string.Format( "Person #{0} added to Rock group '{1}' with status '{2}'.", personId, communicationListSyncInfo.Value.Name, groupMember.GroupMemberStatus ) );
 
                         }
                         catch ( Exception ex )
@@ -786,12 +893,26 @@ namespace com.bemaservices.MailChimp.Utility
                             Status = GetMailChimpMemberStatus( groupMembers.FirstOrDefault() ),
                             StatusIfNew = GetMailChimpMemberStatus( groupMembers.FirstOrDefault() )
                         };
+
+                        AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                            string.Format( "Prepared new Mailchimp record for Rock person #{0} email '{1}' status '{2}'.", personId, person.Email, mailChimpMember.Status ) );
                     }
                     else
                     {
                         //Exception ex = new Exception( person.FullName + " was not synced to Mail Chimp because they do not have an email address" );
                         //ExceptionLogService.LogException( ex );
+                        AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                            string.Format( "Rock person #{0} not eligible for new Mailchimp record. Email='{1}', IsDeceased={2}, RecordStatus='{3}'.",
+                                personId,
+                                person.Email,
+                                person.IsDeceased,
+                                person.RecordStatusValue != null ? person.RecordStatusValue.Guid.ToString() : "unknown" ) );
                     }
+                }
+                else
+                {
+                    AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                        string.Format( "Rock person #{0} needs Mailchimp create, but RockToMailChimp AddNewRecord is disabled.", personId ) );
                 }
             }
             else
@@ -802,19 +923,55 @@ namespace com.bemaservices.MailChimp.Utility
                 oldStatus = mailChimpMember.Status;
 
                 // Set the MailChimpMember's LastChanged time to a nullable datetime to compare with the Group Member's Modified Date Time
-                var lastChanged = string.IsNullOrEmpty( mailChimpMember.LastChanged ) ? ( DateTime? ) null : DateTime.Parse( mailChimpMember.LastChanged );
+                DateTime? lastChanged = null;
+                if ( !string.IsNullOrWhiteSpace( mailChimpMember.LastChanged ) )
+                {
+                    DateTime parsedLastChanged;
+                    if ( DateTime.TryParse( mailChimpMember.LastChanged, out parsedLastChanged ) )
+                    {
+                        lastChanged = parsedLastChanged;
+                    }
+                    else
+                    {
+                        AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                            string.Format( "Unable to parse Mailchimp LastChanged '{0}' for person #{1}.", mailChimpMember.LastChanged, personId ) );
+                    }
+                }
+
+                var newestGroupMember = groupMembers.FirstOrDefault();
+                AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                    string.Format( "Recency check for person #{0}: Mailchimp LastChangedRaw='{1}', Mailchimp LastChangedParsed='{2}', Rock GroupMember ModifiedDateTime='{3}'.",
+                        personId,
+                        mailChimpMember.LastChanged,
+                        lastChanged.HasValue ? lastChanged.Value.ToString( "o" ) : "null",
+                        newestGroupMember != null && newestGroupMember.ModifiedDateTime.HasValue ? newestGroupMember.ModifiedDateTime.Value.ToString( "o" ) : "null" ) );
 
                 if ( mailchimpSyncSettings.RockToMailChimpSettings.Contains( SyncPrivileges.UpdateExistingRecord ) )
                 {
                     if ( !mailChimpMember.EmailAddress.Equals( person.Email, StringComparison.OrdinalIgnoreCase ) )
                     {
+                        AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                            string.Format( "Updating Mailchimp email for person #{0} from '{1}' to '{2}'.", personId, mailChimpMember.EmailAddress, person.Email ) );
                         mailChimpMember.EmailAddress = person.Email;
                     }
 
                     // If the Group Member has been modified more recently, use it's subscription status.
-                    if ( groupMembers.FirstOrDefault() != null && groupMembers.FirstOrDefault().ModifiedDateTime > lastChanged )
+                    if ( newestGroupMember != null && newestGroupMember.ModifiedDateTime > lastChanged )
                     {
-                        mailChimpMember.Status = GetMailChimpMemberStatus( groupMembers.FirstOrDefault() );
+                        AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                            string.Format( "Using Rock group member status for person #{0} because Rock is newer than Mailchimp. Rock ModifiedDateTime='{1}' > Mailchimp LastChanged='{2}'.",
+                                personId,
+                                newestGroupMember.ModifiedDateTime.HasValue ? newestGroupMember.ModifiedDateTime.Value.ToString( "o" ) : "null",
+                                lastChanged.HasValue ? lastChanged.Value.ToString( "o" ) : "null" ) );
+                        mailChimpMember.Status = GetMailChimpMemberStatus( newestGroupMember );
+                    }
+                    else
+                    {
+                        AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                            string.Format( "Retaining Mailchimp status for person #{0}. Rock is not newer. Rock ModifiedDateTime='{1}', Mailchimp LastChanged='{2}'.",
+                                personId,
+                                newestGroupMember != null && newestGroupMember.ModifiedDateTime.HasValue ? newestGroupMember.ModifiedDateTime.Value.ToString( "o" ) : "null",
+                                lastChanged.HasValue ? lastChanged.Value.ToString( "o" ) : "null" ) );
                     }
 
                 }
@@ -840,6 +997,9 @@ namespace com.bemaservices.MailChimp.Utility
                     {
                         member.GroupMemberStatus = GetRockGroupMemberStatus( mailChimpMember.Status );
                     }
+
+                    AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                        string.Format( "Updated Rock group statuses for person #{0} from Mailchimp status '{1}'.", personId, mailChimpMember.Status ) );
                 }
             }
 
@@ -945,9 +1105,22 @@ namespace com.bemaservices.MailChimp.Utility
                             mailChimpMember.MergeFields.AddOrReplace( "FNAME", person.NickName );
                             mailChimpMember.MergeFields.AddOrReplace( "LNAME", person.LastName );
 
+                            AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                                string.Format( "Pushing Mailchimp AddOrUpdate for person #{0} with email '{1}' and status '{2}'.", personId, mailChimpMember.EmailAddress, mailChimpMember.Status ) );
+
                             var result = _mailChimpManager.Members.AddOrUpdateAsync( mailChimpListId, mailChimpMember ).Result;
                         }
+                        else
+                        {
+                            AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                                string.Format( "Skipping Mailchimp update for person #{0}; no field changes detected.", personId ) );
+                        }
                     }
+                }
+                else
+                {
+                    AddDebugMessage( mailchimpSyncSettings, membersStatusMessages,
+                        string.Format( "No Mailchimp member payload available for person #{0}; nothing to push.", personId ) );
                 }
             }
             catch ( System.AggregateException e )
@@ -1162,6 +1335,7 @@ namespace com.bemaservices.MailChimp.Utility
         public int? DaysToSyncUpdates { get; set; }
         public List<SyncPrivileges> MailChimpToRockSettings { get; set; }
         public List<SyncPrivileges> RockToMailChimpSettings { get; set; }
+        public bool EnableDebugging { get; set; }
     }
 
     public class AudienceSyncInfo

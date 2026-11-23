@@ -29,6 +29,7 @@ namespace com.bemaservices.MailChimp.Jobs
         EnumSourceType = typeof( SyncPrivileges ),
         DefaultValue = "0,1,2",
         Key = "RockToMailChimp" )]
+    [BooleanField( "Enable Debugging", "When enabled, outputs detailed sync decision logs to the job result for troubleshooting.", false, Key = "EnableDebugging" )]
     [DisallowConcurrentExecution]
     public class MailChimpSync : RockJob
     {
@@ -40,11 +41,13 @@ namespace com.bemaservices.MailChimp.Jobs
             var daysToSyncUpdates = GetAttributeValue( "DaysToSyncUpdates" ).AsIntegerOrNull();
             var mailChimpToRockSettings = GetAttributeValue( "MailChimpToRock" ).SplitDelimitedValues().AsEnumList<SyncPrivileges>();
             var rockToMailChimpSettings = GetAttributeValue( "RockToMailChimp" ).SplitDelimitedValues().AsEnumList<SyncPrivileges>();
+            var enableDebugging = GetAttributeValue( "EnableDebugging" ).AsBoolean();
 
             MailChimpSyncSettings mailChimpSyncSettings = new MailChimpSyncSettings();
             mailChimpSyncSettings.DaysToSyncUpdates = daysToSyncUpdates;
             mailChimpSyncSettings.MailChimpToRockSettings = mailChimpToRockSettings;
             mailChimpSyncSettings.RockToMailChimpSettings = rockToMailChimpSettings;
+            mailChimpSyncSettings.EnableDebugging = enableDebugging;
 
             StringBuilder results = new StringBuilder();
             foreach ( var account in accounts.DefinedValues )
