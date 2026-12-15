@@ -62,19 +62,20 @@ namespace com.bemaservices.MailChimp.Jobs
                     {
                         if ( !audienceGuids.Any() || audienceGuids.Contains( list.Guid ) )
                         {
-                            results.AppendLine().AppendLine().AppendFormat( "Syncing {0}:", list.Value );
+                            // Result is shown as HTML, so every name and message from Mailchimp or Rock is encoded (RSA-0132-001).
+                            results.AppendLine().AppendLine().AppendFormat( "Syncing {0}:", list.Value.EncodeHtml() );
                             results.Append( "<ul>" );
 
                             var mergefields = mailChimpApi.GetMailChimpMergeFields( DefinedValueCache.Get( list.Guid ), out List<string> mergeFieldStatusMessages );
                             foreach(var mergeFieldStatusMessage in mergeFieldStatusMessages )
                             {
-                                results.AppendFormat( "<li>{0}</li>", mergeFieldStatusMessage );
+                                results.AppendFormat( "<li>{0}</li>", mergeFieldStatusMessage.EncodeHtml() );
                             }
 
                             mailChimpApi.SyncMembers( DefinedValueCache.Get( list.Guid ), mailChimpSyncSettings, out List<String> membersStatusMessages );
                             foreach ( var membersStatusMessage in membersStatusMessages )
                             {
-                                results.AppendFormat( "<li>{0}</li>", membersStatusMessage );
+                                results.AppendFormat( "<li>{0}</li>", membersStatusMessage.EncodeHtml() );
                             }
 
                             results.Append( "</ul>" );
@@ -84,7 +85,7 @@ namespace com.bemaservices.MailChimp.Jobs
                 catch ( Exception ex )
                 {
                     string message = String.Format( "Error Syncing {0} Account from Mailchimp", account.Value );
-                    results.AppendLine( message );
+                    results.AppendLine( message.EncodeHtml() );
                     ExceptionLogService.LogException( new Exception( message, ex ) );
                 }
 
